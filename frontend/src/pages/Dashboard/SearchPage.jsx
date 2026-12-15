@@ -3,11 +3,11 @@ import { motion } from "framer-motion";
 import { Search, Star } from "lucide-react";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { filterResumes } from "../../utils/filterResumes";
 
 const Searches = () => {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState([]);
-  const [filtered, setFiltered] = useState([]);
   const [minCgpa, setMinCgpa] = useState(0);
   const [maxCgpa, setMaxCgpa] = useState(10);
   const [selectedSkills, setSelectedSkills] = useState([]);
@@ -35,14 +35,16 @@ const Searches = () => {
     fetchSuggestions();
   }, []);
 
-  const handleSearch = async () => {
-    if (!query.trim()) return toast.error("Please enter a search query.");
+  // Takes the text as an argument because state set by setQuery is not visible
+  // until the next render - a suggestion click would search the old query.
+  const handleSearch = async (text = query) => {
+    if (!text.trim()) return toast.error("Please enter a search query.");
     setIsSearching(true);
     setHasSearched(true);
     try {
       const token = localStorage.getItem("token");
       const res = await axios.get(`${import.meta.env.VITE_API_URL}/resume/search`, {
-        params: { query },
+        params: { query: text },
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = res.data.results || [];
@@ -54,41 +56,14 @@ const Searches = () => {
     }
   };
 
-  // New function to handle suggestion clicks
   const handleSuggestionClick = (skill) => {
     setQuery(skill);
-    // Trigger search automatically when suggestion is clicked
-    setTimeout(() => {
-      handleSearch();
-    }, 100);
+    handleSearch(skill);
   };
 
-  useEffect(() => {
-    let filteredResults = results.filter((res) => {
-      const cgpaNum = parseFloat(res.cgpa);
-      const cgpaOk = cgpaNum >= minCgpa && cgpaNum <= maxCgpa;
-
-      // Compare whole skills, not substrings - "Java" must not match "JavaScript"
-      const resSkills = (res.skills || "")
-        .split(",")
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-
-      const skillOk =
-        selectedSkills.length === 0 ||
-        selectedSkills.every((skill) => resSkills.includes(skill.trim().toLowerCase()));
-
-      return cgpaOk && skillOk;
-    });
-
-    if (sortOrder === "asc") {
-      filteredResults.sort((a, b) => parseFloat(a.cgpa) - parseFloat(b.cgpa));
-    } else {
-      filteredResults.sort((a, b) => parseFloat(b.cgpa) - parseFloat(a.cgpa));
-    }
-
-    setFiltered(filteredResults);
-  }, [results, minCgpa, maxCgpa, selectedSkills, sortOrder]);
+  // Derived from results on each render, so there is no second copy of the list
+  // to fall out of step when a resume is shortlisted.
+  const filtered = filterResumes(results, { minCgpa, maxCgpa, selectedSkills, sortOrder });
 
   const handleKeyDown = (e) => {
     if (e.key === "Enter") handleSearch();
@@ -100,40 +75,24 @@ const Searches = () => {
     );
   };
 
-  const toggleShortlist = async (id, newStatus, index) => {
+  const updateResult = (id, changes) =>
+    setResults((prev) => prev.map((res) => (res.id === id ? { ...res, ...changes } : res)));
+
+  const toggleShortlist = async (id, newStatus) => {
+    updateResult(id, { shortlistLoading: true });
     try {
       const token = localStorage.getItem("token");
-
-      setFiltered((prev) =>
-        prev.map((res, i) =>
-          i === index ? { ...res, shortlistLoading: true } : res
-        )
-      );
-
       await axios.patch(
         `${import.meta.env.VITE_API_URL}/resume/${id}/shortlist`,
         { shortlisted: newStatus },
         { headers: { Authorization: `Bearer ${token}` } }
       );
 
-      toast.success(
-        newStatus ? "Resume shortlisted!" : "Removed from shortlist"
-      );
-
-      setFiltered((prev) =>
-        prev.map((res, i) =>
-          i === index
-            ? { ...res, shortlisted: newStatus, shortlistLoading: false }
-            : res
-        )
-      );
+      updateResult(id, { shortlisted: newStatus, shortlistLoading: false });
+      toast.success(newStatus ? "Resume shortlisted!" : "Removed from shortlist");
     } catch (err) {
+      updateResult(id, { shortlistLoading: false });
       toast.error("Failed to update shortlist");
-      setFiltered((prev) =>
-        prev.map((res, i) =>
-          i === index ? { ...res, shortlistLoading: false } : res
-        )
-      );
     }
   };
 
@@ -162,7 +121,7 @@ const Searches = () => {
           className="flex-1 px-4 py-2 rounded-md bg-white/10 border border-white/20 text-white placeholder-gray-400 focus:outline-none"
         />
         <button
-          onClick={handleSearch}
+          onClick={() => handleSearch()}
           disabled={isSearching}
           className="px-5 py-2 bg-teal-600 hover:bg-teal-700 rounded-md text-white font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
         >
@@ -200,7 +159,7 @@ const Searches = () => {
               max="10"
               step="0.1"
               value={minCgpa}
-              onChange={(e) => setMinCgpa(parseFloat(e.target.value))}
+              onChange={(e) => setMinCgpa(e.target.value)}
               className="w-full px-3 py-2 rounded-md bg-white/10 border border-white/20 text-white"
             />
             <input
@@ -209,7 +168,7 @@ const Searches = () => {
               max="10"
               step="0.1"
               value={maxCgpa}
-              onChange={(e) => setMaxCgpa(parseFloat(e.target.value))}
+              onChange={(e) => setMaxCgpa(e.target.value)}
               className="w-full px-3 py-2 rounded-md bg-white/10 border border-white/20 text-white"
             />
           </div>
@@ -285,7 +244,7 @@ const Searches = () => {
                 <h2 className="text-xl font-bold text-white">{res.name}</h2>
                 <button
                   disabled={res.shortlistLoading}
-                  onClick={() => toggleShortlist(res.id, !res.shortlisted, i)}
+                  onClick={() => toggleShortlist(res.id, !res.shortlisted)}
                   className={`flex items-center gap-1 text-sm font-medium ${
                     res.shortlisted
                       ? "text-yellow-400"
@@ -298,7 +257,7 @@ const Searches = () => {
               </div>
               <p className="text-gray-300 text-sm">📧 {res.email}</p>
               <p className="text-gray-300 text-sm">📱 {res.phone}</p>
-              <p className="text-gray-300 text-sm">🎓 CGPA: {res.cgpa}</p>
+              <p className="text-gray-300 text-sm">🎓 CGPA: {res.cgpa || "Not listed"}</p>
               <div className="flex flex-wrap gap-2 mt-2">
                 {(res.skills || "")
                   .split(",")

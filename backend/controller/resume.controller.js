@@ -28,17 +28,32 @@ const normalizeCvResponse = (data) => {
   if (!extractedData || typeof extractedData !== "object") {
     throw new Error("CV LLM service returned an unexpected payload");
   }
+
+  // Skills must be a list of strings: the search index joins them. The model
+  // sometimes answers "Python, SQL" or null instead.
+  const { skills } = extractedData;
+  const skillList = typeof skills === "string" ? skills.split(",") : skills;
+  extractedData.skills = Array.isArray(skillList)
+    ? skillList.filter((s) => typeof s === "string").map((s) => s.trim()).filter(Boolean)
+    : [];
+
   return extractedData;
 };
 
-export const uploadResume = async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ message: "No file uploaded" });
-    }
+/**
+ * Parse one uploaded PDF, store it, save the record and index it.
+ *
+ * If any step fails, everything before it is undone, so a failed upload never
+ * leaves a record without its PDF (or a PDF without its record) and the user
+ * can simply try again.
+ */
+const processUpload = async (file, userId) => {
+  let storageKey = null;
+  let resume = null;
 
+  try {
     const formData = new FormData();
-    formData.append("resume", fs.createReadStream(req.file.path));
+    formData.append("resume", fs.createReadStream(file.path));
 
     const CV_LLM_URL = process.env.CV_LLM_URL || "http://127.0.0.1:5001";
     const response = await axios.post(`${CV_LLM_URL}/parse-resume`, formData, {
@@ -50,15 +65,14 @@ export const uploadResume = async (req, res) => {
 
     // Move the PDF into permanent storage (local disk or S3) now that parsing
     // succeeded, and keep the returned key on the record for downloads.
-    const storageKey = await persistUpload(req.file);
+    storageKey = await persistUpload(file);
 
-    const resume = new Resume({
-      user: req.user.id,
-      originalFileName: req.file.originalname,
+    resume = new Resume({
+      user: userId,
+      originalFileName: file.originalname,
       storedFileName: storageKey,
       extractedData,
     });
-
     await resume.save();
 
     // Add to the Elasticsearch index
@@ -66,9 +80,43 @@ export const uploadResume = async (req, res) => {
     await elasticClient.index({
       index: RESUME_INDEX,
       id: resume._id.toString(),
-      document: buildResumeDocument(req.user.id, extractedData),
+      document: buildResumeDocument(userId, extractedData),
       refresh: 'wait_for',
     });
+
+    return { resume, extractedData };
+  } catch (err) {
+    await undoUpload(file, storageKey, resume);
+    throw err;
+  }
+};
+
+/** Reverse whatever processUpload managed to do. Never throws. */
+const undoUpload = async (file, storageKey, resume) => {
+  try {
+    if (resume) {
+      await Resume.deleteOne({ _id: resume._id });
+      // The index call may have timed out after actually succeeding
+      await elasticClient
+        .delete({ index: RESUME_INDEX, id: resume._id.toString() })
+        .catch(() => {});
+    }
+    // Only reached once the record is gone. If deleting it failed, the PDF is
+    // kept so the surviving record can still be downloaded.
+    if (storageKey) await deleteStored(storageKey);
+    else await discardUpload(file);
+  } catch (err) {
+    console.error("Could not undo failed upload:", err.message);
+  }
+};
+
+export const uploadResume = async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ message: "No file uploaded" });
+  }
+
+  try {
+    const { resume, extractedData } = await processUpload(req.file, req.user.id);
 
     res.status(201).json({
       message: "Resume uploaded and processed",
@@ -77,84 +125,38 @@ export const uploadResume = async (req, res) => {
     });
   } catch (err) {
     console.error("Resume upload failed:", err);
-    // Nothing was saved, so don't leave the uploaded file behind
-    await discardUpload(req.file);
-    res.status(500).json({ message: "Resume parsing failed", error: err.message });
+    res.status(500).json({ message: "Resume upload failed", error: err.message });
   }
 };
 
 export const uploadMultipleResumes = async (req, res) => {
-  try {
-    if (!req.files || req.files.length === 0) {
-      return res.status(400).json({ message: "No files uploaded" });
-    }
-
-    const CV_LLM_URL = process.env.CV_LLM_URL || "http://127.0.0.1:5001";
-    const results = [];
-    const errors = [];
-
-    for (const file of req.files) {
-      try {
-        const formData = new FormData();
-        formData.append("resume", fs.createReadStream(file.path));
-
-        const response = await axios.post(`${CV_LLM_URL}/parse-resume`, formData, {
-          headers: formData.getHeaders(),
-          timeout: CV_LLM_TIMEOUT_MS,
-        });
-
-        const extractedData = normalizeCvResponse(response.data);
-
-        const storageKey = await persistUpload(file);
-
-        const resume = new Resume({
-          user: req.user.id,
-          originalFileName: file.originalname,
-          storedFileName: storageKey,
-          extractedData,
-        });
-
-        await resume.save();
-
-        // Add to the Elasticsearch index
-        await ensureResumeIndex();
-        await elasticClient.index({
-          index: RESUME_INDEX,
-          id: resume._id.toString(),
-          document: buildResumeDocument(req.user.id, extractedData),
-          refresh: 'wait_for',
-        });
-
-        results.push({
-          fileName: file.originalname,
-          success: true,
-          resumeId: resume._id
-        });
-
-      } catch (error) {
-        await discardUpload(file);
-        errors.push({
-          fileName: file.originalname,
-          success: false,
-          error: error.message
-        });
-      }
-    }
-
-    res.status(201).json({
-      message: `Processed ${req.files.length} files`,
-      results,
-      errors,
-      summary: {
-        total: req.files.length,
-        successful: results.length,
-        failed: errors.length
-      }
-    });
-
-  } catch (err) {
-    res.status(500).json({ message: "Multiple resume upload failed", error: err.message });
+  if (!req.files || req.files.length === 0) {
+    return res.status(400).json({ message: "No files uploaded" });
   }
+
+  const results = [];
+  const errors = [];
+
+  for (const file of req.files) {
+    try {
+      const { resume } = await processUpload(file, req.user.id);
+      results.push({ fileName: file.originalname, success: true, resumeId: resume._id });
+    } catch (error) {
+      console.error(`Resume upload failed for ${file.originalname}:`, error);
+      errors.push({ fileName: file.originalname, success: false, error: error.message });
+    }
+  }
+
+  res.status(201).json({
+    message: `Processed ${req.files.length} files`,
+    results,
+    errors,
+    summary: {
+      total: req.files.length,
+      successful: results.length,
+      failed: errors.length
+    }
+  });
 };
 
 export const searchResumes = async (req, res) => {

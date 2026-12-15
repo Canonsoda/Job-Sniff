@@ -40,7 +40,10 @@ passport.use(new GoogleStrategy(
       });
 
       await newUser.save();
-      await sendRegistrationEmail(newUser.emailId, newUser.name);
+      // Not awaited: a mail failure must not fail the sign-in
+      sendRegistrationEmail(newUser.emailId, newUser.name).catch((err) =>
+        console.error('Welcome email failed:', err.message)
+      );
       newUser._isNewUser = true;
 
       return done(null, newUser);

@@ -70,6 +70,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Test
+        run: npm test
+
       # The build is the real check: it catches bad imports and syntax errors
       # that lint alone lets through, and it is what Render runs on deploy.
       - name: Build
