@@ -1,6 +1,6 @@
 import express from 'express';
 import authMiddleware from '../middleware/auth.middleware.js';
-import { updateUserSettings } from '../controller/user.controller.js';
+import { getProfile, updateUserSettings } from '../controller/user.controller.js';
 
 const userRoute = express.Router();
 
@@ -9,9 +9,7 @@ const userRoute = express.Router();
 // to anyone who knew the URL. Nothing consumed it, so it is gone rather than
 // merely gated. Any future listing endpoint needs auth AND a field projection.
 
-userRoute.get('/profile', authMiddleware, (req, res) => {
-  res.json({ message: 'You are authorized', user: req.user });
-});
+userRoute.get('/profile', authMiddleware, getProfile);
 
 // The frontend calls /user/hr/settings; keep that path and also accept
 // /user/settings so either spelling works.

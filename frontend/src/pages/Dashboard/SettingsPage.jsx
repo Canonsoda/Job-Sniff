@@ -19,13 +19,32 @@ const Settings = () => {
     },
   });
 
+  // Saving sends the whole form, so it must hold the saved values first -
+  // otherwise untouched fields go out blank and erase what was stored. The form
+  // stays disabled until they arrive. Read from the API rather than the JWT,
+  // which keeps the old email until the next login.
+  const [profileLoaded, setProfileLoaded] = useState(false);
+
   useEffect(() => {
-    // Optionally fetch existing data to prefill the form
-    setFormData((prev) => ({
-      ...prev,
-      emailId: user?.emailId || "",
-    }));
-  }, [user]);
+    const loadProfile = async () => {
+      try {
+        const token = localStorage.getItem("token");
+        const res = await axios.get(`${import.meta.env.VITE_API_URL}/user/profile`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const { emailId, recruiterDetails } = res.data.user;
+        setFormData((prev) => ({
+          ...prev,
+          emailId: emailId || "",
+          recruiterDetails: { ...prev.recruiterDetails, ...recruiterDetails },
+        }));
+        setProfileLoaded(true);
+      } catch (err) {
+        toast.error("Could not load your settings. Refresh to try again.");
+      }
+    };
+    loadProfile();
+  }, []);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -55,7 +74,7 @@ const Settings = () => {
       });
       toast.success("Settings updated!");
     } catch (err) {
-      toast.error("Failed to update settings");
+      toast.error(err.response?.data?.message || "Failed to update settings");
     }
   };
 
@@ -88,7 +107,7 @@ const Settings = () => {
   return (
     <div className="max-w-2xl mx-auto mt-10 space-y-6">
       <h2 className="text-2xl font-semibold text-white text-center">
-        {user.role === "hr" ? "HR Settings" : "Settings"}
+        {user?.role === "hr" ? "HR Settings" : "Settings"}
       </h2>
 
       {/* Account type */}
@@ -125,7 +144,8 @@ const Settings = () => {
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit}>
+        <fieldset disabled={!profileLoaded} className="space-y-4 disabled:opacity-60">
         {/* Common Fields */}
         <div>
           <label className="block text-sm text-white mb-1">Email</label>
@@ -151,7 +171,7 @@ const Settings = () => {
         </div>
 
         {/* HR-Only Section */}
-        {user.role === "hr" && (
+        {user?.role === "hr" && (
           <>
             <h3 className="text-lg font-medium text-white mt-4">Recruiter Details</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -197,6 +217,7 @@ const Settings = () => {
         >
           Update Settings
         </button>
+        </fieldset>
       </form>
     </div>
   );

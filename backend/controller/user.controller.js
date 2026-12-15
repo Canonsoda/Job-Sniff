@@ -39,7 +39,11 @@ export const registerUser = async (req, res) => {
     });
 
     await newUser.save();
-    await sendRegistrationEmail(newUser.emailId, newUser.name);
+    // Not awaited: the account already exists, so a slow or failing mail server
+    // must not turn a successful signup into an error.
+    sendRegistrationEmail(newUser.emailId, newUser.name).catch((err) =>
+      console.error('Welcome email failed:', err.message)
+    );
 
     const token = jwt.sign(
       {
@@ -107,6 +111,22 @@ export const loginUser = async(req,res) =>{
         res.status(500).json({message: 'Error logging in', error: error.message});
     }
 }
+
+/** The signed-in user's current details, used to prefill the Settings form. */
+export const getProfile = async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    res.json({
+      message: "You are authorized",
+      user: { ...req.user, recruiterDetails: user.recruiterDetails },
+    });
+  } catch (err) {
+    console.error("Profile lookup failed:", err);
+    res.status(500).json({ message: "Could not load profile" });
+  }
+};
 
 /**
  * Update the signed-in user's own account.
